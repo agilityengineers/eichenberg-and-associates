@@ -14,6 +14,7 @@ let labels: Record<string, string> = {};
 if (l.page_slug) labels = Object.fromEntries((await q('select key, label from form_questions where page_slug = $1', [l.page_slug])).map((r) => [r.key, r.label]));
 else { const f = (await page('contact')).form || {}; labels = { situation: f.situation, message: f.message }; }
 const blocked = (l.ip_hash ? (await blockedSenders()).some((b) => b.ip_hash === l.ip_hash) : false) || (await blockedTerms()).some((t) => t.kind === 'email' && t.value === normEmail(l.email));
+const heldReasons: string[] = Array.isArray(l.held_reasons) ? l.held_reasons.map(String) : [];   // why it was held as possible spam
 const received = new Date(l.created_at).toLocaleString('en-US', { month: 'short', day: 'numeric', year: 'numeric', hour: 'numeric', minute: '2-digit' });
 const where = l.deal_id ? (l.deal_status && l.deal_status !== 'open' ? 'Closed: ' + (s.closeReasons.find((r) => r.value === l.deal_status)?.label || l.deal_status) : 'In ' + s.stages[Math.min(l.stage ?? 0, s.stages.length - 1)].name) : '';
 ---
@@ -44,7 +45,7 @@ const where = l.deal_id ? (l.deal_status && l.deal_status !== 'open' ? 'Closed: 
       {l.deal_id ? <p style="margin:0"><span class="pill pill--teal">{where}</span><br /><a href={'/dashboard/deal?id=' + l.deal_id} style="font-weight:600;display:inline-block;margin-top:8px">Open the deal: {l.deal_company}</a></p>
         : l.partner_id ? <p style="margin:0"><span class="pill pill--indigo2">In SI partners</span><br /><a href={'/dashboard/partner?id=' + l.partner_id} style="font-weight:600;display:inline-block;margin-top:8px">Open the partner: {l.partner_firm}</a></p>
         : l.held ? <div style="display:grid;gap:8px"><p style="margin:0"><span class="pill pill--grey">Held for review</span></p><p style="margin:0" class="muted">This looked automated, so nobody was emailed and it was not added to the pipeline.</p>
-            <ul style="margin:0;padding-left:18px;display:grid;gap:4px;color:var(--indigo);font-size:13px">{(Array.isArray(l.held_reasons) ? l.held_reasons : []).map((r) => <li>{String(r)}</li>)}</ul>
+            <ul style="margin:0;padding-left:18px;display:grid;gap:4px;color:var(--indigo);font-size:13px">{heldReasons.map((r) => <li>{r}</li>)}</ul>
             <button type="button" class="dbtn dbtn--sm" id="rel" data-lead={l.id} style="justify-self:start">Not spam</button></div>
         : <div style="display:grid;gap:8px"><p style="margin:0" class="muted">Not in the pipeline yet.</p><button class="dbtn dbtn--sm" data-action="convert" data-id={l.id} style="justify-self:start">Add to pipeline</button></div>}
       <p style="margin:0"><a href={'mailto:' + l.email}>Email {l.name.split(' ')[0]}</a></p>
