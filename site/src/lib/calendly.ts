@@ -122,7 +122,7 @@ export async function applyBooking(kind: string, p: any): Promise<{ ok: boolean;
         const contact = lead ? lead.name + (lead.title ? ', ' + lead.title : '') : [b.name, b.email].filter(Boolean).join(' · ');
         dealId = (await c.query('insert into deals (company, contact, lead_id, stage, grid, source, next_step, next_due) values ($1, $2, $3, 0, $4, $5, $6, current_date) returning id',
           [company, contact, lead?.id || null, lead?.grid || null, lead ? (lead.source === 'contact' ? 'Contact form' : 'Content') : 'Calendly', firstStage + ' call'])).rows[0].id;
-        if (lead) await c.query('update leads set deal_id = $1 where id = $2 and deal_id is null', [dealId, lead.id]);
+        if (lead) await c.query('update leads set deal_id = $1, held = false where id = $2 and deal_id is null', [dealId, lead.id]);   // someone who books a call is not spam
       }
     }
     await c.query(`insert into bookings (invitee_uri, event_uri, event_name, start_at, end_at, status, name, email, join_url, reschedule_url, cancel_url, deal_id, lead_id)

@@ -144,6 +144,7 @@ const field = (x: any) => ({ id: 'q-' + x.key, star: x.required ? '*' : '' });
 .hp{position:absolute;left:-9999px}
 </style>
 <script>
+  import { stamp } from '../../scripts/formguard';
   const form = document.getElementById('lp-form') as HTMLFormElement, m = JSON.parse(form.dataset.msg || '{}');
   const bar = form.querySelector('.lp-progress div') as HTMLElement, steps = [...document.querySelectorAll<HTMLElement>('.lp-steps li')];
   const panels = [1, 2, 3, 4].map((n) => form.querySelector<HTMLElement>(`[data-panel="${n}"]`)!);
@@ -177,6 +178,7 @@ const field = (x: any) => ({ id: 'q-' + x.key, star: x.required ? '*' : '' });
     const fd = new FormData(form); fd.set('grid', grid.dataset.grid!); fd.set('page_slug', form.dataset.slug!);
     status.textContent = m.sending; next.disabled = true;
     try {
+      await stamp(fd);
       const r = await fetch('/api/lead', { method: 'POST', body: fd }); const j = await r.json(); if (!r.ok) throw new Error(j.error || m.failure);
       step = 4; show();
       document.getElementById('done-result')!.textContent = grid.dataset.result!;

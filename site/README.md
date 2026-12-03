@@ -31,7 +31,7 @@ site/
    │  ├─ settings.ts         # dashboard settings defaults (stages, targets, tripwires, pick-lists)
    │  ├─ auth.ts, password.ts# sessions, password hashing, reset tokens
    │  ├─ feeds.ts, feed-parse.ts  # RSS/Atom/JSON Feed: fetch + cache, and the parser (post text, date, category, picture)
-   │  ├─ db.ts, env.ts, mail.ts, turnstile.ts, ratelimit.ts, sanitize.ts, si.ts, personas.js
+   │  ├─ db.ts, env.ts, mail.ts, turnstile.ts, ratelimit.ts, spam.ts, spam-rules.ts, sanitize.ts, si.ts, personas.js
    ├─ middleware.ts          # login gate, security headers (CSP/HSTS in production), legacy redirects
    ├─ layouts/               # Base (public), Landing (persona pages), Dashboard
    ├─ components/            # Header, Footer, Cta, ContactForm, FeedList, cms/ (editor fields)
@@ -138,8 +138,23 @@ All motion is CSS keyframes plus a small script (`src/scripts/motion.ts`): scrol
 
 ## Security notes
 
-Server-side validation (zod) and sanitisation on every input; honeypot + Turnstile + per-IP rate limiting on public forms; passwords hashed with scrypt; sessions stored server-side and revocable; dashboard writes refused unless they come from the site's own origin; CSP, HSTS and frame headers in production; no secrets in client code (only `PUBLIC_*` values reach the browser). The short-window rate limiter is in memory per instance; behind it, `src/lib/spam.ts` enforces a database-backed limit (5 stored submissions per address in 24 hours) and a block list of senders, managed at Dashboard → Settings → Spam protection and with “Block sender” in the Lead inbox. That panel also shows whether Turnstile is actually on: without both Turnstile keys the captcha is skipped.
+Server-side validation (zod) and sanitisation on every input; honeypot + Turnstile + per-IP rate limiting + submission screening on public forms (see *Spam protection* below); passwords hashed with scrypt; sessions stored server-side and revocable; dashboard writes refused unless they come from the site's own origin; CSP, HSTS and frame headers in production; no secrets in client code (only `PUBLIC_*` values reach the browser). The short-window rate limiter is in memory per instance; behind it, `src/lib/spam.ts` enforces a database-backed limit (5 stored submissions per address in 24 hours) and a block list of senders, managed at Dashboard → Settings → Spam protection and with “Block sender” in the Lead inbox. That panel also shows whether Turnstile is actually on: without both Turnstile keys the captcha is skipped.
 
 ## Accessibility & SEO
 
 Semantic landmarks, skip link, visible focus rings, labelled form fields with inline errors and `aria-live` status, 4.5:1+ text contrast. Per-page titles/descriptions, canonical, Open Graph, `sitemap.xml`, `robots.txt`, and JSON-LD (`ProfessionalService`, `Service`, `Person`, `Article`). Landing pages, `/login` and the dashboard are `noindex`.
+
+## Spam protection
+
+The public forms (contact, landing pages, newsletter) are defended in layers. Each catches what the one before lets through:
+
+1. **Honeypot.** A hidden field only a script fills in. A submission with it filled is thanked and thrown away.
+2. **Blocked senders and the daily limit** (`lib/spam.ts → refuse`). A blocked connection is refused, and one connection may store 5 submissions in 24 hours.
+3. **Cloudflare Turnstile.** Confirms a browser is on the other end. *Dashboard → Settings → Spam protection* shows whether it is on.
+4. **Screening** (`lib/spam-rules.ts`, `lib/spam.ts → screen`). Looks at the submission itself: a web address in the name field, the same text pasted into every field, sent in under 3 seconds, sent from outside the site, links through a shortener, a throwaway inbox, the same message arriving under different addresses, a third message from one address in a day, or a blocked phrase. A submission that trips these is **held, not deleted**: it is stored under *Lead inbox → Held for review* with the reasons, and nobody is emailed and no deal is opened. “Not spam” moves it to the inbox. Held submissions are deleted after 30 days, and booking a call releases one automatically.
+5. **Blocked email addresses, domains and phrases** (*Settings → Spam protection*, or “Block sender” in the Lead inbox, which blocks both the connection and the email address). Addresses and domains are refused; a phrase holds the submission for review.
+6. **Email domain check.** An address whose domain does not exist is sent back to the visitor to correct. The check stands down whenever DNS is slow or unreliable, so it never turns a real person away.
+
+The thank-you email is never sent for a held submission and goes out at most once per address per day, so the forms cannot be used to send mail to strangers.
+
+To tune the rules, edit the point values in `lib/spam-rules.ts` (`HOLD_AT` points holds a submission). The rules are pure functions with no database or network, so they are easy to run on their own.

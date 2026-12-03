@@ -8,11 +8,13 @@ import { PASSWORD_RULE } from '../../lib/password';
 import { mailConfigured, mailProvider, fromAddress, defaultReplyTo } from '../../lib/mail';
 import { env } from '../../lib/env';
 import { setting } from '../../lib/content';
-import { DAILY_LIMIT, blockedSenders, turnstileOn } from '../../lib/spam';
+import { DAILY_LIMIT, HELD_DAYS, blockedSenders, blockedTerms, heldCount, turnstileOn } from '../../lib/spam';
 import { calendlyToken, getState, signingKey, timezone, webhookUrl } from '../../lib/calendly';
 const [s, users] = await Promise.all([getSettings(), q('select id, email, name, last_login_at from users order by created_at')]);
 const me = Astro.locals.user!;
 const blocked = await blockedSenders();
+const terms = await blockedTerms(); const heldN = await heldCount();
+const KIND: Record<string, string> = { email: 'Email address', domain: 'Email domain', phrase: 'Phrase' };
 const cal = await getState(); const calReady = !!calendlyToken() && !!signingKey(); const calOn = calReady && !!cal.subscription;
 const day = (v?: string) => (v ? new Date(v).toLocaleString('en-US', { timeZone: timezone(cal), month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : 'Never');
 const calRows = [
@@ -63,13 +65,22 @@ const mail = [
         <dl class="mailcfg">
           <div><dt>Captcha</dt><dd class={turnstileOn() ? '' : 'warn'}>{captcha}</dd></div>
           <div><dt>Daily limit</dt><dd>{DAILY_LIMIT} submissions per address in 24 hours; more are refused.</dd></div>
+          <div><dt>Screening</dt><dd>On: a submission that looks automated (a web address in the name field, the same text in every field, sent in under 3 seconds, sent from outside the site, hidden links, a throwaway inbox, a blocked phrase) is held instead of being emailed and added to the pipeline. <a href="/dashboard/inbox?page=held">{heldN} held for review</a>; held submissions are deleted after {HELD_DAYS} days.</dd></div>
+          <div><dt>Thank-you emails</dt><dd>Never sent for a held submission, and at most one per email address per day.</dd></div>
         </dl>
         {!turnstileOn() && <p class="cms-hint" style="margin:0">Create a free Turnstile widget at dash.cloudflare.com → Turnstile, add eichenbergassociates.com as a hostname, then put the two keys in Replit Secrets and redeploy.</p>}
         <h3 class="uh3">Blocked senders</h3>
-        <p class="cms-hint" style="margin:0">A blocked sender cannot use the contact, landing-page or newsletter forms. To block someone who has already written, use “Block sender” in the Lead inbox. Addresses are stored as a one-way hash, so they are not shown here.</p>
+        <p class="cms-hint" style="margin:0">A blocked sender cannot use the contact, landing-page or newsletter forms. To block someone who has already written, use “Block sender” in the Lead inbox: it blocks both their connection and their email address. Connections are stored as a one-way hash, so they are not shown here.</p>
         {blocked.length ? <ul class="users">{blocked.map((b) => <li><div><strong>{b.note || 'Blocked sender'}</strong><small>Blocked {new Date(b.created_at).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' })}</small></div><button type="button" class="lnk-rm" data-unblock={b.ip_hash}>Unblock</button></li>)}</ul> : <p class="cms-hint" style="margin:0">Nobody is blocked.</p>}
         <form id="block-ip" class="uform"><h3>Block an IP address</h3>
           <input name="ip" required class="inp" placeholder="203.0.113.25" aria-label="IP address" autocomplete="off" /><input name="note" class="inp" maxlength="200" placeholder="Note (optional)" aria-label="Note" />
+          <div style="display:flex;gap:10px;align-items:center"><button class="dbtn dbtn--sm" type="submit">Block</button><span role="status" class="faint" style="font-size:12px"></span></div></form>
+        <h3 class="uh3">Blocked email addresses, domains and phrases</h3>
+        <p class="cms-hint" style="margin:0">An email address or domain is refused outright. A phrase is gentler: a submission containing it is held for review, so use it for the sales pitches that keep coming back (“invoice factoring”, “license your data”).</p>
+        {terms.length ? <ul class="users">{terms.map((t) => <li><div><strong>{t.value}</strong><small>{KIND[t.kind]}{t.note ? ' · ' + t.note : ''}</small></div><button type="button" class="lnk-rm" data-unterm={t.id}>Remove</button></li>)}</ul> : <p class="cms-hint" style="margin:0">Nothing is blocked.</p>}
+        <form id="block-term" class="uform"><h3>Block an email address, domain or phrase</h3>
+          <select name="kind" class="inp" aria-label="What to block"><option value="email">Email address</option><option value="domain">Email domain</option><option value="phrase">Phrase</option></select>
+          <input name="value" required class="inp" maxlength="200" placeholder="name@example.com, example.com, or a phrase" aria-label="Address, domain or phrase" autocomplete="off" /><input name="note" class="inp" maxlength="200" placeholder="Note (optional)" aria-label="Note" />
           <div style="display:flex;gap:10px;align-items:center"><button class="dbtn dbtn--sm" type="submit">Block</button><span role="status" class="faint" style="font-size:12px"></span></div></form>
       </section>
       <section class="panel" style="padding:22px;display:grid;gap:12px" id="calendly">
@@ -131,6 +142,10 @@ const mail = [
   const bi = document.getElementById('block-ip') as HTMLFormElement; const bis = bi.querySelector('[role=status]')!;
   bi.addEventListener('submit', async (e) => { e.preventDefault(); if (!bi.reportValidity()) return; bis.textContent = 'Saving…';
     try { await api('blocklist', 'POST', Object.fromEntries([...new FormData(bi)].filter(([, v]) => v))); location.reload(); } catch { bis.textContent = ''; } });
+  const bt = document.getElementById('block-term') as HTMLFormElement; const bts = bt.querySelector('[role=status]')!;
+  bt.addEventListener('submit', async (e) => { e.preventDefault(); if (!bt.reportValidity()) return; bts.textContent = 'Saving…';
+    try { await api('blocklist', 'POST', Object.fromEntries([...new FormData(bt)].filter(([, v]) => v))); location.reload(); } catch { bts.textContent = ''; } });
+  document.querySelectorAll<HTMLButtonElement>('[data-unterm]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Remove this entry? It will no longer be blocked.')) return; await api('blocklist', 'DELETE', { term: b.dataset.unterm }); location.reload(); }));
   document.querySelectorAll<HTMLButtonElement>('[data-unblock]').forEach((b) => b.addEventListener('click', async () => { if (!confirm('Unblock this sender? They will be able to use the forms again.')) return; await api('blocklist', 'DELETE', { ip_hash: b.dataset.unblock }); location.reload(); }));
   wire('add-user', 'POST', 'Added.', true); wire('my-pw', 'PATCH', 'Password changed.');
   document.querySelectorAll<HTMLButtonElement>('[data-user-rm]').forEach((b) => b.addEventListener('click', async () => { if (!confirm(`Remove ${b.dataset.email}? They will no longer be able to sign in.`)) return; await api('users', 'DELETE', { id: b.dataset.userRm }); location.reload(); }));

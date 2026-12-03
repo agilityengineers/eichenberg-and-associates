@@ -178,3 +178,18 @@ create table if not exists bookings (
 );
 create index if not exists bookings_deal_idx on bookings (deal_id);
 create index if not exists bookings_start_idx on bookings (start_at);
+
+-- Spam screening (December 2026). A submission that looks automated is still stored, but held: nobody is emailed and
+-- nothing is added to the pipeline until it is released from Lead inbox → Held for review. Held rows are removed after 30 days.
+alter table leads add column if not exists held boolean not null default false;
+alter table leads add column if not exists held_reasons jsonb not null default '[]';   -- plain-English reasons, shown in the inbox
+create index if not exists leads_email_idx on leads (lower(email), created_at);
+-- Blocked email addresses, whole email domains, and phrases (Dashboard → Settings → Spam protection).
+create table if not exists blocked_terms (
+  id uuid primary key default gen_random_uuid(),
+  kind text not null check (kind in ('email','domain','phrase')),
+  value text not null,                          -- stored lower-case; an email is stored in its normalised spelling
+  note text,
+  created_at timestamptz not null default now()
+);
+create unique index if not exists blocked_terms_key on blocked_terms (kind, value);

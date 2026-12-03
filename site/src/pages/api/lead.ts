@@ -9,7 +9,7 @@ import { sendMail } from '../../lib/mail';
 import { fillText, paragraph } from '../../lib/email-template';
 import { env, siteUrl } from '../../lib/env';
 import { clientIp, ipHash, json } from '../../lib/http';
-import { refuse } from '../../lib/spam';
+import { refuse, screen } from '../../lib/spam';
 import { getSettings } from '../../lib/settings';
 
 type Q = { key: string; label: string; type: string; required: boolean; options: string[] | null; step: number };
@@ -43,12 +43,27 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     if (v) answers[x.key] = v;
   }
   if (missing.length) return json({ error: 'Missing: ' + missing.join(', ') }, 400);
+  const agent = request.headers.get('user-agent')?.slice(0, 200) || null;
+
+  // Screening, as on the contact form: what looks automated is kept for review (Lead inbox → Held for review) with no deal,
+  // no subscriber entry and no emails. The sender sees the usual last step either way.
+  const check = await screen(request, { name: d.name, email: d.email, company: d.company, title: d.title, texts: Object.values(answers) }, fd.get('ft'));
+  if (check.refuse) return check.refuse;
+  if (check.badEmail) return json({ error: 'Please check the required fields.' }, 400);
+  if (check.held) {
+    let heldId: string | undefined;
+    if (!check.drop) {
+      try { heldId = (await one<{ id: string }>("insert into leads (page_slug, name, email, company, title, answers, grid, grid_result, source, ip_hash, user_agent, held, held_reasons) values ($1,$2,$3,$4,$5,$6,$7,$8,'landing',$9,$10,true,$11) returning id",
+        [slug, d.name, d.email, d.company, d.title, JSON.stringify(answers), cell.id, cell.result, ipHash(ip), agent, JSON.stringify(check.reasons)]))?.id; } catch (e) { console.error('[lead] could not store held submission', e); }
+    }
+    return json({ ok: true, id: heldId });
+  }
 
   // Every submission opens a deal in the first stage of the sales process, so nothing is lost before the first call.
   const firstStage = (await getSettings()).stages[0].name;
   const leadId = await tx(async (c) => {
     const lead = (await c.query("insert into leads (page_slug, name, email, company, title, answers, grid, grid_result, source, ip_hash, user_agent) values ($1,$2,$3,$4,$5,$6,$7,$8,'landing',$9,$10) returning id",
-      [slug, d.name, d.email, d.company, d.title, JSON.stringify(answers), cell.id, cell.result, ipHash(ip), request.headers.get('user-agent')?.slice(0, 200) || null])).rows[0];
+      [slug, d.name, d.email, d.company, d.title, JSON.stringify(answers), cell.id, cell.result, ipHash(ip), agent])).rows[0];
     const deal = (await c.query("insert into deals (company, contact, lead_id, stage, grid, source, next_step, next_due) values ($1,$2,$3,0,$4,'Content',$5, current_date + 5) returning id",
       [d.company || d.name, d.name + (d.title ? ', ' + d.title : ''), lead.id, cell.id, firstStage + ' call'])).rows[0];
     await c.query('update leads set deal_id = $1 where id = $2', [deal.id, lead.id]);
@@ -65,7 +80,9 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
     const guideTitle = page.magnet_title || l.guideFallback || '';
     const vars = { name: d.name, first: d.name.split(' ')[0], window: site.responseWindow || 'two business days', site: site.name, guideTitle, guideUrl, bookingUrl: page.booking_url || '' };
     const links = { guide: { href: guideUrl, text: guideTitle }, booking: { href: page.booking_url || '', text: l.bookingLabel || '' } };
-    await sendMail({ to: d.email, category: 'lead-ack', subject: fillText(l.subject, vars), html: paragraph(l.thanks, vars, links) + (guideUrl ? paragraph(l.guide, vars, links) : '') + (page.booking_url ? paragraph(l.booking, vars, links) : '') + paragraph(em.signoff, vars, links) });
+    // One thank-you per address per day: a repeat sender is still stored and announced above, but is not written to again.
+    const sent = (await q<{ n: number }>("select count(*)::int as n from leads where lower(email) = lower($1) and created_at > now() - interval '24 hours'", [d.email]))[0]?.n || 0;
+    if (sent <= 1) await sendMail({ to: d.email, category: 'lead-ack', subject: fillText(l.subject, vars), html: paragraph(l.thanks, vars, links) + (guideUrl ? paragraph(l.guide, vars, links) : '') + (page.booking_url ? paragraph(l.booking, vars, links) : '') + paragraph(em.signoff, vars, links) });
   } catch (e) { console.error('[lead] email', e); }
   return json({ ok: true, id: leadId });
 };
