@@ -6,7 +6,7 @@ import { dbConfigured, q } from '../../lib/db';
 import { env } from '../../lib/env';
 import { clientIp, json } from '../../lib/http';
 import { verifyTurnstile } from '../../lib/turnstile';
-import { refuse } from '../../lib/spam';
+import { refuse, screen } from '../../lib/spam';
 
 export const POST: APIRoute = async ({ request, clientAddress }) => {
   const ip = clientIp(request, clientAddress);
@@ -17,6 +17,12 @@ export const POST: APIRoute = async ({ request, clientAddress }) => {
   const parsed = z.string().email().max(200).safeParse(clean(fd.get('email'), 200));
   if (!parsed.success) return json({ error: 'Enter a valid email.' }, 400);
   const email = parsed.data;
+  // Blocked addresses and domains are refused; an address whose domain does not exist is sent back to be corrected; anything
+  // else that looks automated (sent from outside the site, a throwaway inbox) is thanked and not stored.
+  const check = await screen(request, { name: '', email });
+  if (check.refuse) return check.refuse;
+  if (check.badEmail) return json({ error: 'Enter a valid email.' }, 400);
+  if (check.held) return json({ ok: true });
   // Subscribers list in the dashboard.
   if (dbConfigured()) await q("insert into subscribers (email, source) values ($1, 'Insights page') on conflict (lower(email)) do nothing", [email]).catch((e) => console.error('[newsletter] store', e.message));
   // Optional: also add to the email provider that sends the newsletter.

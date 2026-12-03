@@ -3,6 +3,7 @@ import { ensureReady } from './lib/bootstrap';
 import { SESSION_COOKIE, userFromCookies } from './lib/auth';
 import { dbConfigured } from './lib/db';
 import { isProd } from './lib/env';
+import { sameOrigin } from './lib/http';
 
 // Old WordPress URLs.
 const REDIRECTS: Record<string, string> = { '/speaking-engagements': '/about', '/resources': '/insights', '/book-a-meeting': '/contact' };
@@ -11,12 +12,6 @@ const CSP = ["default-src 'self'", "script-src 'self' 'unsafe-inline' https://ch
   "font-src 'self' https://fonts.gstatic.com", "img-src 'self' data: https:", "media-src 'self' https:", "connect-src 'self' https://*.google-analytics.com https://*.analytics.google.com https://*.googletagmanager.com",
   "frame-src https://challenges.cloudflare.com https://calendly.com https://*.calendly.com", "form-action 'self'", "base-uri 'self'", "frame-ancestors 'none'", "object-src 'none'"].join('; ');
 
-const sameOrigin = (request: Request) => {
-  const origin = request.headers.get('origin') || request.headers.get('referer'); if (!origin) return false;
-  const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
-  try { return new URL(origin).host === host; } catch { return false; }
-};
-
 export const onRequest = defineMiddleware(async ({ request, cookies, locals, redirect, url }, next) => {
   const path = url.pathname.replace(/\/+$/, '') || '/';
   if (REDIRECTS[path]) return redirect(REDIRECTS[path], 301);
@@ -24,7 +19,8 @@ export const onRequest = defineMiddleware(async ({ request, cookies, locals, red
 
   const isAdmin = path.startsWith('/dashboard') || path.startsWith('/api/admin');
   const writes = !['GET', 'HEAD', 'OPTIONS'].includes(request.method);
-  // Cross-site writes are refused outright on the authenticated API; public forms also carry Turnstile + honeypot.
+  // Cross-site writes are refused outright on the authenticated API. On the public forms a cross-site write is held for
+  // review instead (lib/spam.ts), next to Turnstile, the honeypot and the content checks.
   if (writes && (path.startsWith('/api/admin') || path.startsWith('/api/auth')) && !sameOrigin(request)) return new Response('Forbidden', { status: 403 });
 
   locals.user = null;

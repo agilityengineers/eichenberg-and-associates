@@ -3,17 +3,24 @@ import Dashboard from '../../layouts/Dashboard.astro';
 import { q } from '../../lib/db';
 import { getSettings } from '../../lib/settings';
 import { GRID_SHORT } from '../../lib/dashboard';
-import { blockedSenders } from '../../lib/spam';
+import { HELD_DAYS, blockedSenders, blockedTerms, heldCount } from '../../lib/spam';
+import { normEmail } from '../../lib/spam-rules';
 const filter = Astro.url.searchParams.get('page') || 'all';
 const [pages, s] = await Promise.all([q('select slug, eyebrow from landing_pages order by slug'), getSettings()]);
-const where = filter === 'all' ? '' : filter === 'contact' ? "where l.source = 'contact'" : 'where l.page_slug = $1';
+// Submissions held as possible spam live in their own view, so the inbox and every count stay clean.
+const isHeld = filter === 'held';
+const where = isHeld ? 'where l.held' : 'where not l.held' + (filter === 'all' ? '' : filter === 'contact' ? " and l.source = 'contact'" : ' and l.page_slug = $1');
+const heldN = await heldCount();
 const leads = await q(`select l.*, d.stage, d.status as deal_status from leads l left join deals d on d.id = l.deal_id ${where} order by l.created_at desc limit 300`, where.includes('$1') ? [filter] : []);
 // Senders are recognised by the hashed address stored with each submission: how many each has sent, and who is blocked.
 const counts = new Map((await q<{ ip_hash: string; n: number }>('select ip_hash, count(*)::int as n from leads where ip_hash is not null group by ip_hash')).map((r) => [r.ip_hash, r.n]));
 const blocked = new Set((await blockedSenders()).map((b) => b.ip_hash));
+const blockedEmails = new Set((await blockedTerms()).filter((t) => t.kind === 'email').map((t) => t.value));
+const isBlocked = (l: { ip_hash: string | null; email: string }) => (!!l.ip_hash && blocked.has(l.ip_hash)) || blockedEmails.has(normEmail(l.email));
 const label = (slug: string | null) => (slug ? pages.find((p) => p.slug === slug)?.eyebrow || slug : 'Contact form');
 const order = ['operations', 'sponsor-90-days', 'pmo', 'integration', 'si-partners'];
-const filters = [['all', 'All pages'], ...pages.slice().sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug)).map((p) => [p.slug, p.eyebrow]), ['contact', 'Contact form']];
+const filters = [['all', 'All pages'], ...pages.slice().sort((a, b) => order.indexOf(a.slug) - order.indexOf(b.slug)).map((p) => [p.slug, p.eyebrow]), ['contact', 'Contact form'], ['held', 'Held for review' + (heldN ? ` (${heldN})` : '')]];
+const why = (l: { held_reasons: unknown }) => (Array.isArray(l.held_reasons) ? l.held_reasons.map(String) : []);
 const when = (d: Date) => { const t = new Date(), y = new Date(Date.now() - 864e5); const same = (a: Date, b: Date) => a.toDateString() === b.toDateString();
   return same(d, t) ? 'Today ' + d.toLocaleTimeString('en-US', { hour: '2-digit', minute: '2-digit', hour12: false }) : same(d, y) ? 'Yesterday' : d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
 const qorder = await q('select page_slug, key from form_questions where step = 2 order by page_slug, position');
@@ -27,6 +34,7 @@ const key = (l: { page_slug: string | null; answers: Record<string, string> }) =
       <span style="margin-left:auto;font-size:13px;color:var(--faint)" id="sel-count" role="status" aria-live="polite" data-total={leads.length}>{leads.length} submissions</span>
       <button type="button" class="dbtn dbtn--sm" id="sel-del" disabled>Delete selected</button>
     </div>
+    {isHeld && <p class="cms-hint" style="margin:0;padding:12px 18px;border-bottom:1px solid rgba(18,15,56,.08)">These looked automated, so nobody was emailed and nothing was added to the pipeline. “Not spam” moves a submission to the inbox. Anything left here is deleted after {HELD_DAYS} days.</p>}
     <div style="overflow-x:auto"><table class="tbl"><thead><tr><th style="width:1%"><input type="checkbox" id="sel-all" aria-label="Select all submissions on this page" disabled={!leads.length} /></th><th>Received</th><th>Lead</th><th>Page</th><th>Lead / do</th><th>Key answer</th><th></th></tr></thead><tbody>
       {leads.map((l) => <tr data-open={'/dashboard/lead?id=' + l.id} title="Double-click to open">
         <td><input type="checkbox" class="sel" value={l.id} aria-label={'Select the submission from ' + l.name} /></td>
@@ -34,17 +42,18 @@ const key = (l: { page_slug: string | null; answers: Record<string, string> }) =
         <td><a href={'/dashboard/lead?id=' + l.id} style="display:block;font-weight:600;color:var(--ink)">{l.name}</a><span class="muted">{[l.title, l.company].filter(Boolean).join(', ')}</span><br /><a href={'mailto:' + l.email} style="font-size:13px">{l.email}</a></td>
         <td><span class="pill pill--indigo">{label(l.page_slug)}</span></td>
         <td style="font-size:13px;color:var(--muted);white-space:nowrap">{GRID_SHORT[l.grid] || '—'}</td>
-        <td style="color:var(--muted);max-width:280px">{key(l) || '—'}</td>
-        <td style="white-space:nowrap"><a class="lnk-open" href={'/dashboard/lead?id=' + l.id} aria-label={'Open the submission from ' + l.name} style="display:block;margin-bottom:6px">Open</a>{l.deal_id ? <a href={'/dashboard/deal?id=' + l.deal_id} style="font-size:13px;color:var(--teal);font-weight:600">{l.deal_status && l.deal_status !== 'open' ? 'Closed: ' + (s.closeReasons.find((r) => r.value === l.deal_status)?.label || l.deal_status) : 'In ' + s.stages[Math.min(l.stage ?? 0, s.stages.length - 1)]?.name + ' ✓'}</a> : l.partner_id ? <a href="/dashboard/partners" style="font-size:13px;color:#0E7C6E;font-weight:600">In SI partners ✓</a> : <button class="dbtn dbtn--sm" data-action="convert" data-id={l.id}>Add to pipeline</button>}
-          {l.ip_hash && <div class="snd">{(counts.get(l.ip_hash) || 1) > 1 && <span>{counts.get(l.ip_hash)} from this sender</span>}{blocked.has(l.ip_hash) ? <span class="pill pill--indigo">Blocked</span> : <button type="button" class="lnk-rm" data-block={l.id} data-name={l.name} data-n={counts.get(l.ip_hash) || 1}>Block sender</button>}</div>}</td>
+        <td style="color:var(--muted);max-width:280px">{key(l) || '—'}{l.held && <ul class="why">{why(l).map((r) => <li>{r}</li>)}</ul>}</td>
+        <td style="white-space:nowrap"><a class="lnk-open" href={'/dashboard/lead?id=' + l.id} aria-label={'Open the submission from ' + l.name} style="display:block;margin-bottom:6px">Open</a>{l.deal_id ? <a href={'/dashboard/deal?id=' + l.deal_id} style="font-size:13px;color:var(--teal);font-weight:600">{l.deal_status && l.deal_status !== 'open' ? 'Closed: ' + (s.closeReasons.find((r) => r.value === l.deal_status)?.label || l.deal_status) : 'In ' + s.stages[Math.min(l.stage ?? 0, s.stages.length - 1)]?.name + ' ✓'}</a> : l.partner_id ? <a href="/dashboard/partners" style="font-size:13px;color:#0E7C6E;font-weight:600">In SI partners ✓</a> : l.held ? <button type="button" class="dbtn dbtn--sm" data-release={l.id}>Not spam</button> : <button class="dbtn dbtn--sm" data-action="convert" data-id={l.id}>Add to pipeline</button>}
+          <div class="snd">{(counts.get(l.ip_hash) || 1) > 1 && <span>{counts.get(l.ip_hash)} from this sender</span>}{isBlocked(l) ? <span class="pill pill--indigo">Blocked</span> : <button type="button" class="lnk-rm" data-block={l.id} data-name={l.name} data-n={counts.get(l.ip_hash) || 1}>Block sender</button>}</div></td>
       </tr>)}
-      {!leads.length && <tr><td colspan="7" style="padding:40px;text-align:center;color:var(--faint)">No submissions yet.</td></tr>}
+      {!leads.length && <tr><td colspan="7" style="padding:40px;text-align:center;color:var(--faint)">{isHeld ? 'Nothing is being held.' : 'No submissions yet.'}</td></tr>}
     </tbody></table></div>
   </section>
 </Dashboard>
 <style>
 .sel,#sel-all{width:16px;height:16px;accent-color:var(--indigo);cursor:pointer}#sel-del:disabled{opacity:.45;cursor:not-allowed}
 .snd{display:flex;gap:8px;align-items:center;margin-top:8px;font-size:12px;color:var(--faint)}
+.why{margin:8px 0 0;padding:0 0 0 16px;font-size:12.5px;line-height:1.45;color:var(--indigo)}
 </style>
 <script>
   import { api } from '../../scripts/dashboard';
@@ -64,8 +73,11 @@ const key = (l: { page_slug: string | null; answers: Record<string, string> }) =
   sync();   // the browser may restore ticked boxes after a reload
   document.querySelectorAll<HTMLButtonElement>('[data-block]').forEach((b) => b.addEventListener('click', async () => {
     const n = Number(b.dataset.n) || 1;
-    if (!confirm(`Block the sender of “${b.dataset.name}”? The contact, landing-page and newsletter forms will refuse anything more from their address. You can undo this in Settings → Spam protection.`)) return;
+    if (!confirm(`Block the sender of “${b.dataset.name}”? The contact, landing-page and newsletter forms will refuse anything more from their connection or their email address. You can undo this in Settings → Spam protection.`)) return;
     const purge = confirm(`Also delete what this sender has already sent (${n} submission${n === 1 ? '' : 's'})? Anything already added to the pipeline is kept.\n\nOK = block and delete. Cancel = block only.`);
     try { await api('blocklist', 'POST', { leadId: b.dataset.block, purge }); location.reload(); } catch {}
+  }));
+  document.querySelectorAll<HTMLButtonElement>('[data-release]').forEach((b) => b.addEventListener('click', async () => {
+    try { await api('leads', 'POST', { id: b.dataset.release }); location.reload(); } catch {}
   }));
 </script>

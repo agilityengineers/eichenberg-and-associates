@@ -13,7 +13,7 @@ export const POST: APIRoute = async ({ request }) => {
     if (!l) return null; if (l.deal_id) return { id: l.deal_id };
     const d = (await c.query('insert into deals (company, contact, lead_id, stage, grid, source, next_step, next_due) values ($1, $2, $3, 0, $4, $5, $6, current_date + 5) returning id',
       [l.company || l.name, l.name + (l.title ? ', ' + l.title : ''), l.id, l.grid, l.source === 'contact' ? 'Contact form' : 'Content', first + ' call'])).rows[0];
-    await c.query('update leads set deal_id = $1 where id = $2', [d.id, l.id]); return d;
+    await c.query('update leads set deal_id = $1, held = false where id = $2', [d.id, l.id]); return d;
   });
   return deal ? json({ ok: true, id: deal.id }) : json({ error: 'Lead not found' }, 404);
 };

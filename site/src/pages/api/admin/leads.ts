@@ -1,4 +1,5 @@
-// Lead inbox: correct a submission's contact details, or delete submissions (one, or several for spam clean-up).
+// Lead inbox: correct a submission's contact details, release one that was held as possible spam, or delete submissions
+// (one, or several for spam clean-up).
 // Deals already opened from a submission stay in the pipeline; they just lose the link back to it.
 import type { APIRoute } from 'astro';
 import { z } from 'zod';
@@ -28,6 +29,14 @@ export const PATCH: APIRoute = async ({ request }) => {
     await q('update partners set email = $2 where id = $1 and lower(email) = lower($3)', [now.partner_id, now.email, was.email]);
   }
   return json({ ok: true });
+};
+
+/** "Not spam": moves a held submission into the inbox, where it can be added to the pipeline like any other. */
+export const POST: APIRoute = async ({ request }) => {
+  const b = z.object({ id: z.string().uuid() }).safeParse(await request.json().catch(() => null));
+  if (!b.success) return json({ error: 'Missing submission' }, 400);
+  const row = await one('update leads set held = false where id = $1 returning id', [b.data.id]);
+  return row ? json({ ok: true }) : json({ error: 'That submission no longer exists.' }, 404);
 };
 
 export const DELETE: APIRoute = async ({ request }) => {

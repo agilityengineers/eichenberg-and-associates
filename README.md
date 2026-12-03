@@ -43,7 +43,7 @@ See `site/README.md` for setup, env vars, deployment and content editing.
 2. ~~Dashboard settings are hardcoded.~~ Done: *Dashboard → Settings* edits stage names/questions, measures and targets, tripwire rules, the KPI "Kept" figure, pick-lists and logins.
 3. Placeholders to replace (search `PLACEHOLDER`): portrait + full bio, lead-magnet titles/PDFs, Calendly URL, "what we cover / what you cover" chart, OG image, privacy/terms legal review. ~~Blog + rss.app feed URLs.~~ Done: the blog feed (`https://blog.eichenbergassociates.com/feed`) is the default Insights source, with the post count, pictures and extra feeds (e.g. rss.app) editable at *Dashboard → Website content → Insights feed*.
 4. ~~JSON textareas for list fields.~~ Done: every list in the dashboard is a repeatable row editor.
-5. The rate limiter is in memory per instance; move it to a shared store if abuse appears.
+5. The short-window rate limiter is in memory per instance. The checks that matter under abuse are in Postgres and shared by every instance: the daily limit, blocked senders, and submission screening with a *Held for review* folder in the Lead inbox (December 2026; see *Spam protection* in `site/README.md`).
 
 ## Screens / views
 

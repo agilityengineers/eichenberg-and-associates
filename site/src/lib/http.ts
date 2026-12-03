@@ -10,5 +10,11 @@ export const publicOrigin = (request: Request) => {
   const proto = request.headers.get('x-forwarded-proto')?.split(',')[0] || new URL(request.url).protocol.replace(':', '');
   return `${proto}://${host}`;
 };
+/** True when a write came from a page on this site: the browser names the page's origin, and it matches the host that was asked. */
+export const sameOrigin = (request: Request) => {
+  const origin = request.headers.get('origin') || request.headers.get('referer'); if (!origin) return false;
+  const host = request.headers.get('x-forwarded-host') || request.headers.get('host');
+  try { return new URL(origin).host === host; } catch { return false; }
+};
 /** Only same-site relative paths are allowed as post-login destinations. */
 export const safeNext = (n: unknown) => (typeof n === 'string' && /^\/(?!\/)/.test(n) && !n.startsWith('/api') ? n : '/dashboard');
