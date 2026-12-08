@@ -17,6 +17,10 @@ run = ["sh", "-c", "cd site && npm start"]
 localPort = 5000
 externalPort = 80
 
+[[ports]]
+localPort = 5001
+externalPort = 3001
+
 [workflows]
 runButton = "Project"
 
